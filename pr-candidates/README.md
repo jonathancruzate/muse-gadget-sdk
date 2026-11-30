@@ -11,6 +11,7 @@ IPs, or credentials) for submission to facebookincubator/muse-gadget-sdk.
 | gadget-roborock-body | Roborock vacuum — piloting/movement, map + obstacle-photo eyes, live camera via account MQTT lane; companion to gadget-roborock-vacuums | 2026-11-07 | ~/workspace/custom-skills/local-roborock-body/ |
 | gadget-nvidia-shield-tv | NVIDIA Shield TV — fixed Wi-Fi scan-RSSI sensing point (sideloaded FGS app + ADB sampler); RSSI-class presence corroboration, no-CSI honesty encoded | 2026-11-07 | ~/workspace/shield-wifi-sense/ (+ public repo jonathancruzate/shield-wifi-sense) |
 | gadget-windows-pc | Windows PC — Wake-on-LAN via a LAN-resident sender, verify-by-service; Fast Startup/BIOS diagnosis ladder | 2026-11-07 | ~/workspace/custom-skills/local-wake-on-lan/ |
+| gadget-android-phone | Android phone — owner-built companion app surface: verified-ack reporting loop, allowlisted-template command channel (no free-form shell), plugin-host namespaces | 2026-11-09 | ~/workspace/muse-device-assistance/ |
 
 ## Submission state (2026-11-07)
 
@@ -68,3 +69,18 @@ No CLA notice on either page at creation (Jonathan's CLA signed 2026-11-07). Cat
 Branch gadget-windows-pc pushed to the fork @ a1a36bb4 (skill + new
 CATALOG "Computing" section, count 47 -> 48); PR #354 OPEN AS DRAFT 2026-11-07 (https://github.com/facebookincubator/muse-gadget-sdk/pull/354) — GitHub caps non-write users at 5 open PRs per repo and Jonathan already has #347/#348/#350/#352/#353 open; drafts do not count toward the limit, so #354 waits there and can be marked Ready the moment one of the five merges or closes. CLA check passed on it. Origin: the house local-wake-on-lan skill + wol.py, proven
 live the same day (PC woke via a Shield-sent magic packet).
+
+### gadget-android-phone (2026-11-09)
+
+STAGED, not yet submitted — held for a PR slot (the contributor is at the
+5-open-PR cap upstream: #347/#348/#350/#352/#353 open, #354 draft). Origin:
+a production deployment of an owner-built Android companion app run as the
+phone's Muse surface — reporting loop with verified acks proven live over
+several releases, the allowlisted-template command channel live-verified
+template class by template class, and one plugin namespace (Bluetooth
+earbuds) routed through the host with its transport still honestly marked
+built-but-unverified. The candidate exports the pattern (verified acks,
+template allowlist, liveness contract, plugin host), not the app itself.
+Once a slot frees: copy to `skills/gadget-android-phone/SKILL.md` on a
+branch, add the CATALOG entry, and renumber the catalog count as with the
+earlier candidates.
