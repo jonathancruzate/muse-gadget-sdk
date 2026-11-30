@@ -29,27 +29,33 @@ pairing and control protocols, so the same app pairs either.
 
 | Module | Role |
 |---|---|
-| `cli.py` | `musegadget pair`, `run`, `send-user-msg`, `chat`, `info`, `unpair` |
+| `cli.py` | `musegadget pair`, `run`, `send-user-msg`, `chat`, `voice-call`, `info`, `unpair`, `doctor` |
 | `pair.py` | `pair()`: opens BLE setup, checks and saves the pairing, prints nothing |
 | `pairing.py` | Community pairing v5: P-256 ECDH, HKDF-SHA256, AES-256-GCM, `confirm_app` |
 | `ble_framing.py` | Chunked BLE framing (`0xFE`, index, total, payload) |
 | `ble_setup.py` | Setup commands behind the GATT characteristics (no BlueZ dependency) |
 | `ble_server.py` | BlueZ GATT peripheral and advertisement over D-Bus (GLib loop) |
-| `identity.py` | Persistent identity: `homelink-xxxxxx` node id, `MuseGadget-XXXXXX` BLE name |
+| `identity.py` | Persistent identity: the pairing's node id (`homelink-xxxxxx`, or `gadget-xxxxxx` with `MUSEGADGET_GADGET_NODE_ID=1`), `MuseGadgetXXXXXX` BLE name |
 | `muse_api.py` | `fetch_vms` and device token refresh |
-| `tls.py` | The TLS context for every HTTPS and WSS connection: the system trust store minus distrusted root CAs |
-| `link_client.py` | One session: `/v1/noise` upgrade, Noise XX, `/link-control`, `/chat/stream`, `/chat/subscribe`, TTS streams |
+| `server_hosts.py` | The only server hosts pairing may name: the Muse app's `api_url`, `api_url_v2` and `noise_host` |
+| `tls.py` | The TLS context for every HTTPS and WSS connection: the system trust store, refused while it has a compromised root CA (a retired one only logs a warning) |
+| `link_client.py` | One session: `/v1/noise` upgrade, Noise XX, `/api/gadget/control`, `/chat/stream`, `/chat/subscribe`, TTS streams |
 | `streaming.py` | Bounded duplex request bodies, response chunks and NDJSON parsing |
-| `voice_call.py`, `voice_audio.py` | MCU realtime voice lifecycle, WAV input/output and optional live audio |
+| `voice_call.py`, `voice_audio.py`, `voice_gate.py` | MCU realtime voice lifecycle, WAV input/output and optional live audio, reply-audio fencing after an interruption |
 | `video_call.py`, `voice_video.py`, `rtc/` | Video calls: JOIN over Noise, SRTP media (ICE-lite over UDP/TCP, Opus, H.264), H.264 outputs |
+| `wakeword.py`, `wakeword_input.py`, `wakeword_check.py` | Optional Hey Muse detector (the native library from `wakeword/`), wake-word admission in front of a voice call, local check |
 | `service.py` | `musegadget run`: reconnect loop, token rotation, local socket |
+| `reaper.py` | Reaps orphaned child processes when the service runs as PID 1 |
+| `error_report.py` | Notes how `musegadget run` ended and reports a crash to Muse on the next registration |
 | `terminal_chat.py`, `terminal_chat_ui.py` | Interactive terminal chat over the service socket, curses UI and plain-text fallback |
 | `muse_turn.py` | Follows one request through Muse's chat events to its replies |
 | `executor.py`, `fileops.py` | The commands Muse can run, as the chosen account |
 | `commands.py` | The owner's own commands, from `/etc/musegadget/commands.d/*.json` |
 | `device_guide.py` | `device.guide`'s spec and the Linux client's own guide |
+| `config.py` | Device state: the state directory, its JSON files and the SDK token |
+| `doctor.py`, `network.py` | `musegadget doctor`'s read-only checks, connectivity checks during setup |
 | `noise/` | Noise XX handshake, framing and service envelopes |
-| `data/` | The systemd unit, the hash-pinned `requirements.lock` and the default `guide.md`, shipped in the package |
+| `data/` | The systemd unit, the OpenRC service script, the hash-pinned `requirements.lock` and the default `guide.md`, shipped in the package |
 
 ## Prerequisites
 
@@ -75,7 +81,7 @@ Apple Silicon wheel, so run it under an x86-64 Python on a Mac:
 
 ```sh
 uv run --no-project --isolated --python cpython-3.9-macos-x86_64 \
-  --with pytest --with cryptography==3.3.2 --with websockets==13.1 \
+  --with pytest --with cryptography==3.3.2 --with websockets==15.0.1 \
   env PYTHONPATH=src python -m pytest -q
 ```
 
@@ -96,18 +102,36 @@ Reinstalling keeps the pairing. It restarts the service, which kills any
 command Muse is running at that moment, so check the log for recent `invoke`
 lines first.
 
-For a quicker loop, build a wheel and install it into the existing venv:
+To install a wheel you built, give it to the installer:
 
 ```sh
 uv build --wheel
 # on the device:
-sudo /opt/musegadget/bin/uv pip install --python /opt/musegadget/venv/bin/python --no-deps --reinstall musegadget-*.whl
-sudo systemctl restart musegadget
+bash install.sh --from musegadget-*.whl --run-as USER --yes   # copy just one wheel
 ```
 
+Pass the same `--run-as` as before: without it, commands run as the account
+running the installer.
+
+Upgrade through the installer only. It checks `/opt/musegadget/bin/uv`
+against a pinned checksum, and builds a new venv, before running anything there
+as root. Don't run that uv with `sudo` yourself.
+
+Before it downloads uv or musegadget, the installer checks the system trust
+store with the system Python, as `tls.py` does, and stops with exit code 78
+while it can't be read or still has a compromised root CA. Then curl, git and
+root's uv use only the copy of the CA bundle it checked (`CA_FILE`, in
+`/opt/musegadget`). The installer's `COMPROMISED_ROOTS` must match `tls.py`'s;
+`tests/test_install_sh.py` checks that, and that it refuses every store
+`tls.py` refuses.
+
 Installer flags: `--sdk-token TOKEN`, `--run-as USER`, `--no-pair`, `--yes`,
-`--from SOURCE`, `--uninstall`, `--purge`. The installer is ShellCheck-clean;
-keep it that way.
+`--from SOURCE`, `--proxy URL`, `--no-proxy HOSTS`, `--uninstall`, `--purge`. The installer is ShellCheck-clean;
+keep it that way. Root runs everything under `/opt/musegadget`, so the
+installer never runs a file there that another account could have changed.
+To move to a new uv, update `UV_VERSION` and both checksums for each target
+in `uv_release`, from the release's `.sha256` files and the binaries in the
+archives. `tests/test_install_sh.py` checks that each target has both.
 
 ## Run and debug
 
@@ -118,8 +142,12 @@ sudo musegadget info                 # identity and pairing state
 ```
 
 State lives in `/var/lib/musegadget` (mode 0700): `identity.json` survives
-unpairing, `pairing.json` holds the device tokens. The local socket is
+unpairing, `pairing.json` holds the device tokens, and `error_report.json`
+exists only while the service runs or a crash report waits to be sent. The local socket is
 `/run/musegadget/musegadget.sock`, owned by root and the run-as account's group.
+Besides messages, a local client can send `{"op": "muse_name"}` to get
+`{"ok": true, "muse_name": "..."}`: the name the user gave their Muse, or null
+until the service has read it.
 
 A healthy start logs `commands run as <user>`, `Noise session established`,
 `sent link.register` and `registered with the Muse`.
@@ -132,18 +160,31 @@ never has a command's parameters, output or error message.
 - Community mode only: `pairing_auth: "none"`, epoch 0, policy `confirm_app`.
   A Pi has no button, so the app's own confirmation stands in for it, and BLE
   only advertises while `musegadget pair` runs.
-- The BLE name is `MuseGadget-` plus the last six hex digits of the identity.
-  Upstream this client originally shipped the no-hyphen form, but the ESP32
-  firmware ships hyphenated (`MuseGadget-XXXXXX`) and the owner's FINAL fleet
-  ruling (2026-11-08) makes the firmware form the standard everywhere — this
-  client follows it. The apps match the trailing hex digits against the node
-  id suffix either way. `get_device_info` must report `model: "hatch_link"`.
+- The BLE name is `MuseGadget` plus the last six hex digits of the identity,
+  with **no hyphen**: the apps compare the text after the prefix with the six
+  hex digits that end the node id. `get_device_info` must report
+  `model: "hatch_link"`.
+- Node ids: with `MUSEGADGET_GADGET_NODE_ID=1` in the pairing's environment
+  (`sudo env MUSEGADGET_GADGET_NODE_ID=1 musegadget pair`), a new pairing
+  offers `gadget-` and those six digits (lowercase) in `get_device_info` and
+  the transcript; without it (the default) it offers `homelink-` and the same digits. Either way it
+  stores the id in `pairing.json` with the tokens it was issued for. That stored id is the one in use
+  (`link.register`, token refresh, chat turns) until the device is paired
+  again, so a pairing made before ids were stored keeps `homelink-xxxxxx`.
+  `Identity.node_id` is that id (`load_or_create()` reads it from the
+  pairing, and `Service` follows the pairing it connects with), or, while
+  not paired, the one a new pairing offers. Never rename a stored id.
 - The apps always scan Wi-Fi and send `provision_v2` with an SSID. When the
   device is online it offers one open network, "the current connection", and
   ignores the Wi-Fi fields it gets back. It never stores them.
 - `provision_v2` carries `api_url`, which only older firmware reads (it adds
   `/hatch/`). This client ignores it and uses `api_url_v2` when newer apps
   send it, or `https://api.muse.ai`, with bare API paths either way.
+- Setup takes only the hosts the Muse app sends (`server_hosts.py`):
+  `provision_v2` naming another gets `error_invalid_host` before anything is
+  saved, and a saved one the client doesn't take falls back to the default.
+  `MUSEGADGET_CUSTOM_SERVER_HOSTS=1` in the pairing's and the service's
+  environment accepts any, for development only.
 - The Android app writes `negotiatedMtu - 3` bytes with no cap, and Android
   rejects writes over 512 bytes. BlueZ must have `[GATT] ExchangeMTU = 256` in
   `/etc/bluetooth/main.conf`; the installer sets it. Symptom if it's missing:
@@ -158,10 +199,17 @@ never has a command's parameters, output or error message.
 - Connect to `wss://<noise_host>/v1/noise?vm_id=<vm_id>` with the per-VM bearer
   from `fetch_vms` in an `Authorization` header. A 401 or 403 on the upgrade
   means fetch fresh VM credentials, not retry the same bearer.
-- After the Noise handshake, open `POST /link-control` and leave the body open.
-  Both directions carry JSON messages, each prefixed with a little-endian u32
-  length. The device sends `link.register`, then a `link.result` for each
-  `link.invoke`. `link.unpaired` means the Muse removed the device.
+- After the Noise handshake, open `POST /api/gadget/control` on the VM's
+  Gadget API service (`SERVICE_GADGET`, 6) and leave the body open. Every
+  other request goes to the daemon (`SERVICE_DAEMON`). Both directions carry
+  JSON messages, each prefixed with a little-endian u32 length. The device
+  sends `link.register`, then a `link.result` for each `link.invoke`.
+  `link.unpaired` means the Muse removed the device.
+- After `musegadget run` ended in an exception, or was killed while the
+  machine stayed up, the next run sends one `link.error_report` once it has
+  registered (`../protocols/ERROR_REPORT.md`). It names the exception's type
+  and where it was raised, never its message. `MUSEGADGET_ERROR_REPORT=0` in
+  the service's environment turns it off.
 - Register as `platform: "linux"` and `device_family: "gadget"`, with
   `model_id` and `metadata.model_name` from the `DeviceDescription`
   (`../protocols/DEVICE.md`). Every device built with this SDK registers
@@ -180,7 +228,7 @@ never has a command's parameters, output or error message.
   chat at a time; the whole wait, queueing included, is bounded by its seconds,
   plus at most 2 s of cleanup. On a new side chat, an answer finished before
   the follow-up subscription opens is missed and the wait times out.
-- The VM accepts at most 256 KB per `/link-control` message, so command output
+- The VM accepts at most 256 KB per control message, so command output
   is cut at 96 KB per stream.
 
 ## Realtime voice
@@ -188,7 +236,7 @@ never has a command's parameters, output or error message.
 - `musegadget voice-call` uses the paired store and exact `--vm-id`; never
   add an owner-token fallback or change the account's default VM. Its
   `LinkSession(register_device=False)` waits for transport readiness without
-  `/link-control` or `link.register`, preserving the normal run service's live
+  the control stream or `link.register`, preserving the normal run service's live
   transport. Reuse the persistent identity for attribution only.
 - Each voice invocation admits a fresh call. Omit the realtime `session_id`
   query (it is for an already-admitted call); optional `thread_id` belongs in
@@ -220,6 +268,24 @@ never has a command's parameters, output or error message.
   bounded, restart idle after settlement, and never suspend the overall timer.
 - A validated end-call ACK is not undone by a delayed media EOF if a bounded
   stream reset succeeds; report the incomplete drain separately.
+- `voice-call --wake-word` waits for local detection before admitting a call;
+  the default is unchanged. `WakeWordInput` owns the capture iterator and a
+  bounded one-second pre-roll and a startup queue sized from the start
+  stages' limits (`wakeword_input.STARTUP_SECONDS`); always await `aclose()`.
+  The call reads the listener itself and sends its queued backlog at up to
+  three times real time (wall-clock paced) until it is down to one frame.
+  Its detector tap alone uses a streaming 24-to-16 kHz FIR (native from the
+  detector's `resampler()`; `Pcm24To16` is the Python reference). Active calls never
+  run detection, and live mode resets/re-arms only after successful cleanup.
+  Detection is `wakeword/build.sh`'s `libmuse_wakeword.so`: the ESP32 runner,
+  model and front end (`../esp32/components/muse_wakeword`), loaded with
+  ctypes; no Python ML packages. A wake-started voice call passes
+  `speech_timeout` with `speech_after_bytes` (the listener's pre-roll) and
+  ends as `no_speech` when no locally voiced audio follows the pre-roll;
+  server VAD events don't count, since the pre-roll is the wake word itself.
+  Video calls keep their idle timer and pace the queued backlog as voice does. See
+  `wakeword/README.md` and `../skills/gadget-linux-wakeword/SKILL.md` for setup.
+  Hardware-free tests use synthetic detectors and tones, never recordings.
 - Tests use self-authored tones/zeros and synthetic identities only. Never put
   real recordings, credentials, internal documents or captured events here.
   `test_streaming.py`, `test_voice_call.py` and `test_voice_cli.py` exercise real
@@ -264,7 +330,12 @@ listed here. Everything else is internal and can change.
 
 - `identity.load_or_create()` returns the device `Identity`. It creates one on
   first use and keeps it across unpairing.
-- `Identity.node_id` is the `homelink-xxxxxx` ID that Muse knows the device by.
+- `Identity.node_id` is the ID that Muse knows the device by: the one stored
+  with its pairing (a pairing made before ids were stored keeps
+  `homelink-xxxxxx`), or, while it isn't paired, the one a new pairing
+  offers (`Identity.setup_node_id`: `gadget-xxxxxx` when
+  `MUSEGADGET_GADGET_NODE_ID` is `1`, else `homelink-xxxxxx`). `load_or_create()` reads it from the pairing, and
+  `Service` follows the pairing it connects with.
   `Identity.ble_name` is the name the Muse app shows during pairing.
 - `config.state_dir()` is the directory for device state. Set
   `MUSEGADGET_STATE_DIR` to move it.
@@ -278,11 +349,15 @@ listed here. Everything else is internal and can change.
 - `config.PAIRING_FILE` is the file that holds the pairing.
 - `config.STATE_DIR_ENV` and `config.SDK_TOKEN_ENV` hold the names of the two
   environment variables, `MUSEGADGET_STATE_DIR` and `MUSEGADGET_SDK_TOKEN`.
+  `config.GADGET_NODE_ID_ENV` names `MUSEGADGET_GADGET_NODE_ID`: `1` makes a
+  new pairing offer a `gadget-` node id. It is off by default; turn it on for
+  development.
 
 ### Pairing
 
 - `pair.pair(on_open=..., force=False, timeout_s=600)` opens Bluetooth setup
-  so that the Muse app can pair the device. It prints nothing.
+  so that the Muse app can pair the device. It prints nothing. Like
+  `Service.run()`, it first raises `tls.TrustStoreError` for an unsafe trust store.
 - Just before setup opens, it calls `on_open` with a `SetupWindow`. Use it to
   tell the user what to do. `ble_name` is the device to choose in the Muse
   app, `timeout_s` is how long setup stays open, and `has_sdk_token` is false
@@ -300,7 +375,8 @@ listed here. Everything else is internal and can change.
   model_name=..., guide=...)` is a dataclass. A dataclass subclass can add fields with defaults. `executor`
   is an `executor.Executor` instance.
 - `await Service.run()` runs until `Service.stop()` is called or `serve()`
-  returns `Outcome.STOPPED`.
+  returns `Outcome.STOPPED`. It first raises `tls.TrustStoreError` if the
+  system trust store can't be read or still has a compromised root CA.
 - To describe your own device, or to run your own work while it is connected,
   subclass `Service` and override any of these three methods.
 - `describe()` returns the `DeviceDescription` to register with Muse.
@@ -316,6 +392,9 @@ listed here. Everything else is internal and can change.
   and clean up its background tasks before returning the outcome. `Service`
   logs exceptions from `serve()` and reconnects with backoff. Cancellation
   propagates to the caller.
+- `with error_report.watch_run(version):` around your program's whole run,
+  as `run_service` does, makes an exception that escapes it a crash that the
+  next run reports. `Service` sends a waiting report by itself.
 - `await Service.serve_local(path)` starts the optional local message socket
   at a `pathlib.Path`. It returns an `asyncio.Server` that the caller must
   close. The socket forwards to the registered session while `serve()` runs.
@@ -359,6 +438,13 @@ run_command=...)` is one encrypted session with a Muse VM.
   the same threading and result contract as `Service.run_command`.
 - `registered` is an `asyncio.Event` that is set once Muse accepts the device.
   It clears when the session ends.
+- `muse_name` is the name the user gave their Muse, or `None`. The session
+  reads it once after it registers, from the Gadget API's `GET /api/gadget/me`
+  (`SERVICE_GADGET`), as the ESP32 firmware does; a refusal leaves it `None`.
+  A rename shows up on the next connection.
+- `await request(method, path, body=b"", *, headers=None, timeout=60,
+  service="daemon")` sends one buffered request and returns a dict with `ok`,
+  `status` and `response`. `service="gadget"` addresses the Gadget API.
 - `send_chat(message, session_id=None, *, output_modality="text",
   device=None)` sends a user message as coming from this device. Without
   `session_id` it goes to the main chat.
@@ -506,6 +592,8 @@ Users never see the name Hatch.
   - the `hatch_refresh:` auth prefix
   - pairing labels and ids such as `hatch-link-pairing-v5`, the `hatch_link`
     model and the `hatch-link:` device id, and the test vectors
+  - the `hatch-web` app id, the `hatch.voice.*` voice-call event types and the
+    `HATCH` media endpoint type
 
 ## Before you hand back work
 
