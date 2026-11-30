@@ -326,9 +326,23 @@ class Executor:
 
     def file_op(self, op: str, params: dict) -> dict:
         request = json.dumps({**params, "op": op})
+        options = self._child_options()
+        # The child runs with a scrubbed env and cwd="/", and the package
+        # is not necessarily installed into sys.executable's environment
+        # (the Windows port runs from its source tree), so
+        # ``musegadget.fileops`` is importable only with the package's
+        # parent dir on PYTHONPATH. Put it there, ahead of any existing
+        # value; a properly installed package is unaffected.
+        env = dict(options.get("env") or {})
+        package_root = os.path.dirname(
+            os.path.dirname(os.path.abspath(__file__)))
+        existing = env.get("PYTHONPATH")
+        env["PYTHONPATH"] = (package_root if not existing
+                             else package_root + os.pathsep + existing)
+        options["env"] = env
         proc = subprocess.run(
             [sys.executable, "-m", "musegadget.fileops"], input=request.encode(),
-            capture_output=True, timeout=60, cwd="/", **self._child_options(),
+            capture_output=True, timeout=60, cwd="/", **options,
         )
         try:
             return json.loads(proc.stdout)
